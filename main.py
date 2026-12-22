@@ -16,7 +16,7 @@ def main() -> int:
 
     try:
         os.makedirs(output_dir, exist_ok=True)
-        shutil.copy2(src, dst)
+        shutil.copyfile(src, dst)
     except OSError as e:
         sys.stderr.write(f"Failed to copy PREDICTED.json: {e}\n")
         return 1
