@@ -11,6 +11,8 @@ This bot competes in the **predicted-crypto-race-02** on predicted.gg — a live
 **Core idea: optimal stopping against the live field.**  
 We run a few large, high-conviction long trades in BTC/ETH, then flatten and stop once profit clearly beats the field. The bot treats the race as a sequential decision problem: enter when momentum signals are strong, exit when the profit target (derived from the current leaderboard) is reached or when risk limits are hit.
 
+**Tournament context (current):** profit ~ -$370, paid places need profit above roughly +$25, beating #1 needs about +$205 total. Downside below paid places is irrelevant; the bot must maximize the chance of a large recovery before the deadline. Parameters are tuned for aggressive recovery.
+
 ## Venue Constraints (Verified Live)
 
 - **Account equity**: $100,000
@@ -27,7 +29,7 @@ We run a few large, high-conviction long trades in BTC/ETH, then flatten and sto
 ## Sizing & Execution
 
 - **Exposure limit**: 50% of equity while searching for entries
-- **Target exposure on entry**: 88% of equity, split by normalized weights
+- **Target exposure on entry**: 95% of equity, split by normalized weights
 - **Order sizes**: BTC max $10k, ETH max $7k, skip remainders under $400
 - **Order spacing**: 4s between entry orders, 3s between flatten chunks, 8s after flatten
 - **Flatten**: sell in 6 qty chunks; on reject, split chunk in half and retry
@@ -40,7 +42,7 @@ For each coin (BTC, ETH, SOL, XRP, LTC, DOGE), fetch 100 closes and compute:
 score = (0.5 * r30m + 0.35 * r1h + 0.15 * r4h) / sqrt(max(pstdev(last 32 log returns), 0.001))
 ```
 
-- **Entry weights**: BTC 0.55 (if score > 0.02), ETH 0.35 (if score > 0.02)
+- **Entry weights**: BTC 0.55 (if score > 0.0), ETH 0.35 (if score > 0.0)
 - If neither clears threshold → stay in cash
 - Scores logged every entry check
 
@@ -61,8 +63,8 @@ On fetch failure, keep last target (floor $300).
 | Condition | Action |
 |-----------|--------|
 | Profit ≥ lock_target | Flatten → phase=`locked`, record locked profit |
-| Peak profit ≥ $180 **AND** equity fell $90 from peak | Flatten → if profit ≥ $120: lock; else: cooldown 15 min |
-| Equity ≤ entry_equity - $180 | Flatten → attempts++, cooldown 20 min |
+| Peak profit ≥ $350 **AND** equity fell $150 from peak | Flatten → if profit ≥ $120: lock; else: cooldown 15 min |
+| Equity ≤ entry_equity - $400 | Flatten → attempts++, cooldown 10 min |
 
 After any flatten, peak resets to current equity.
 
@@ -75,7 +77,7 @@ Re-enter only if **ALL** hold:
 
 ### Attempts Exhausted
 
-After 4 failed attempts (hard stops), phase → `done`, stay flat.
+After 6 failed attempts (hard stops), phase → `done`, stay flat.
 
 ## Gates
 

@@ -27,12 +27,12 @@ DEADLINE = datetime(2026, 12, 22, 21, 15, 0, tzinfo=timezone.utc)
 FLATTEN_BEFORE_DEADLINE = 30 * 60  # 30 minutes
 TICK_INTERVAL = 25  # seconds
 COOLDOWN_TRAILING = 15 * 60  # 15 minutes
-COOLDOWN_STOP = 20 * 60  # 20 minutes
+COOLDOWN_STOP = 10 * 60  # 10 minutes (was 20)
 MIN_REENTRY_TIME = 90 * 60  # 90 minutes
 
 EQUITY = 100000.0
 MAX_EXPOSURE_PCT = 0.50
-TARGET_EXPOSURE_PCT = 0.88
+TARGET_EXPOSURE_PCT = 0.95  # was 0.88
 DUST_THRESHOLD = 5.0
 
 # Per-order caps (venue limits: 25% equity & 10% volume)
@@ -43,20 +43,20 @@ MIN_ORDER_SIZE = 400.0
 # Signal weights
 BTC_WEIGHT = 0.55
 ETH_WEIGHT = 0.35
-SCORE_THRESHOLD = 0.02
+SCORE_THRESHOLD = 0.0  # was 0.02
 
 # Lock / trailing / stop
 LOCK_FLOOR = 300.0
 LOCK_MULTIPLIER = 1.25
-TRAILING_PEAK_TRIGGER = 180.0
-TRAILING_DRAWDOWN = 90.0
+TRAILING_PEAK_TRIGGER = 350.0  # was 180
+TRAILING_DRAWDOWN = 150.0  # was 90
 TRAILING_LOCK_PROFIT = 120.0
-HARD_STOP_LOSS = 180.0
+HARD_STOP_LOSS = 400.0  # was 180
 
 # Reentry
 REENTRY_TARGET_MULT = 1.35
 MAX_REENTRIES = 2
-MAX_ATTEMPTS = 4
+MAX_ATTEMPTS = 6  # was 4
 
 # Fills gate
 MIN_FILLS = 12
@@ -563,7 +563,7 @@ def run_bot() -> None:
                     state["locked"] = profit
                     state["peak"] = equity
                     save_state(state)
-                # Trailing lock: peak profit >= $180 and equity fell $90 from peak
+                # Trailing lock: peak profit >= $350 and equity fell $150 from peak
                 elif state["peak"] - EQUITY >= TRAILING_PEAK_TRIGGER and state["peak"] - equity >= TRAILING_DRAWDOWN:
                     log(f"Trailing trigger: peak profit ${state['peak'] - EQUITY:.2f}, drawdown ${state['peak'] - equity:.2f}")
                     flatten_positions(api_key, state, positions)
@@ -576,7 +576,7 @@ def run_bot() -> None:
                         log(f"Trailing stop, cooldown {COOLDOWN_TRAILING//60} min")
                     state["peak"] = equity
                     save_state(state)
-                # Hard stop: equity <= entry_equity - $180
+                # Hard stop: equity <= entry_equity - $400
                 elif equity <= state["entry_equity"] - HARD_STOP_LOSS:
                     log(f"Hard stop: equity ${equity:.2f} <= entry ${state['entry_equity']:.2f} - ${HARD_STOP_LOSS}")
                     flatten_positions(api_key, state, positions)
