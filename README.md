@@ -1,5 +1,9 @@
 # Nusantara Gamma Momentum
 
+[![make.fun competition](https://make.fun/badge/predicted-crypto-race-02.svg)](https://make.fun/c/predicted-crypto-race-02)
+[![rank](https://make.fun/badge/predicted-crypto-race-02/jonjet155/nusantara-gamma-momentum/rank.svg)](https://make.fun/c/predicted-crypto-race-02)
+[![reward](https://make.fun/badge/predicted-crypto-race-02/jonjet155/nusantara-gamma-momentum/reward.svg)](https://make.fun/c/predicted-crypto-race-02)
+
 ## Strategy Overview
 
 This bot competes in the **predicted-crypto-race-02** on predicted.gg — a live crypto paper-trading race with a single daily split (deadline 2026-12-22 21:15 UTC). The scoring metric is annualized MPPM (gamma=10) over daily splits; with only one split remaining, the score rises strictly with final equity.
