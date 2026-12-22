@@ -32,8 +32,7 @@ COOLDOWN_STOP = 10 * 60  # 10 minutes
 MIN_REENTRY_TIME = 90 * 60  # 90 minutes
 
 EQUITY = 100000.0
-MAX_EXPOSURE_PCT = 0.50
-TARGET_EXPOSURE_PCT = 0.95
+MAX_EXPOSURE_PCT = 0.95  # DCA target: 95% of equity
 DUST_THRESHOLD = 5.0
 
 # Per-order caps (venue limits: 25% equity & 10% volume)
@@ -41,13 +40,14 @@ BTC_ORDER_CAP = 10000.0
 ETH_ORDER_CAP = 7000.0
 MIN_ORDER_SIZE = 400.0
 
-# Signal weights
-BTC_WEIGHT = 0.55
-ETH_WEIGHT = 0.35
-SCORE_THRESHOLD = 0.0
+# DCA entry sizes per tick
+DCA_BTC_PER_TICK = 3000.0
+DCA_ETH_PER_TICK = 2000.0
+# Crash guard: skip coin if score below this
+CRASH_GUARD_THRESHOLD = -0.15
 
 # Lock / trailing / stop
-LOCK_FLOOR = 650.0  # was 300; field #1 MPPM ~1.81 -> need ~$497, current profit ~-$819
+LOCK_FLOOR = 650.0
 LOCK_MULTIPLIER = 1.25
 TRAILING_PEAK_TRIGGER = 350.0
 TRAILING_DRAWDOWN = 150.0
@@ -57,7 +57,7 @@ HARD_STOP_LOSS = 400.0
 # Reentry
 REENTRY_TARGET_MULT = 1.35
 MAX_REENTRIES = 2
-MAX_ATTEMPTS = 12  # was 6
+MAX_ATTEMPTS = 12
 
 # Fills gate
 MIN_FILLS = 12
@@ -150,6 +150,7 @@ DEFAULT_STATE = {
     "entry_equity": 0.0,
     "coin": "",
     "tagged_orders_placed": 0,
+    "dca_started": False,
 }
 
 
@@ -292,7 +293,6 @@ def fetch_ticker(pair: str) -> Optional[Tuple[float, float]]:
     if not key:
         return None
     ticker = result[key]
-    # ticker: a=ask, b=bid, c=last, v=volume, p=volume weighted avg, t=trades, l=low, h=high, o=open
     last = float(ticker.get("c", [0])[0])
     open_price = float(ticker.get("o", 0))
     if last > 0 and open_price > 0:
@@ -329,7 +329,6 @@ def compute_score_from_ticker(last: float, open_price: float) -> float:
     if open_price <= 0:
         return 0.0
     ret = (last / open_price) - 1.0
-    # Scale by rough daily vol proxy (0.02) to keep in same ballpark as OHLC score
     return ret / 0.02
 
 
@@ -366,7 +365,6 @@ def fetch_all_scores() -> Dict[str, float]:
     # Never emit all-zero score set when any fallback price exists
     if fallback_used and all(v == 0.0 for v in scores.values()):
         log("WARNING: All scores zero despite fallback data; keeping last known scores")
-        # In practice we'd need persistent last-known scores; for now just log
     
     log(f"Signal scores: {', '.join(f'{k}={v:.6f}' for k, v in scores.items())}")
     return scores
@@ -377,7 +375,7 @@ def fetch_all_scores() -> Dict[str, float]:
 # ============================================================================
 
 LAST_TARGET_FETCH = 0.0
-CACHED_TARGET = 650.0  # was 300
+CACHED_TARGET = 650.0
 
 
 def fetch_field_target() -> float:
@@ -541,7 +539,7 @@ def run_bot() -> None:
 
     state = load_state()
     log(f"Bot started: commit={COMMIT8}, phase={state['phase']}, attempts={state['attempts']}, "
-        f"peak=${state['peak']:.2f}, locked=${state['locked']:.2f}, reentries={state['reentries']}")
+        f"peak=${state['peak']:.2f}, locked=${state['locked']:.2f}, reentries={state['reentries']}, dca_started={state['dca_started']}")
 
     while True:
         now = datetime.now(timezone.utc)
@@ -574,41 +572,46 @@ def run_bot() -> None:
             if time.time() < state["cooldown_until"]:
                 log(f"In cooldown, {state['cooldown_until'] - time.time():.0f}s remaining")
             else:
-                # Entry logic
+                # DCA Entry logic: accumulate BTC 3000 + ETH 2000 per tick until 95% exposure
                 if exposure_pct < MAX_EXPOSURE_PCT and state["attempts"] < MAX_ATTEMPTS:
                     scores = fetch_all_scores()
                     btc_score = scores.get("BTC", 0)
                     eth_score = scores.get("ETH", 0)
 
-                    weights = {}
-                    if btc_score > SCORE_THRESHOLD:
-                        weights["BTC"] = BTC_WEIGHT
-                    if eth_score > SCORE_THRESHOLD:
-                        weights["ETH"] = ETH_WEIGHT
+                    # Record entry_equity and peak when DCA starts from near-flat
+                    if not state["dca_started"] and total_mv < equity * 0.05:
+                        state["entry_equity"] = equity
+                        state["peak"] = equity
+                        state["dca_started"] = True
+                        save_state(state)
+                        log(f"DCA started: entry_equity=${equity:.2f}")
 
-                    if weights:
-                        total_w = sum(weights.values())
-                        target_notional = equity * TARGET_EXPOSURE_PCT
-                        # Record entry equity if near flat
-                        if total_mv < equity * 0.05:
-                            state["entry_equity"] = equity
-                            state["peak"] = equity
-                            save_state(state)
-
-                        for coin, w in weights.items():
-                            symbol = SYMBOLS[coin]
-                            alloc = target_notional * (w / total_w)
-                            remaining = alloc
-                            while remaining >= MIN_ORDER_SIZE:
-                                order_size = min(remaining, BTC_ORDER_CAP if coin == "BTC" else ETH_ORDER_CAP)
-                                if order_size < MIN_ORDER_SIZE:
-                                    break
-                                buy_notional(api_key, state, symbol, order_size)
-                                remaining -= order_size
-                                time.sleep(4)
-                            state["coin"] = coin
+                    # BTC: buy 3000 unless crash guard
+                    if btc_score >= CRASH_GUARD_THRESHOLD:
+                        if exposure_pct < MAX_EXPOSURE_PCT:
+                            buy_notional(api_key, state, "BTC-USD", DCA_BTC_PER_TICK)
+                            # Re-check exposure after order
+                            time.sleep(1)
+                            equity2 = fetch_account(api_key)
+                            if equity2:
+                                positions2 = fetch_positions(api_key)
+                                total_mv2 = sum(p["market_value"] for p in positions2)
+                                exposure_pct = total_mv2 / equity2
                     else:
-                        log("No coin meets score threshold, staying in cash")
+                        log(f"Crash guard: BTC score {btc_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping BTC this tick")
+
+                    # ETH: buy 2000 unless crash guard
+                    if eth_score >= CRASH_GUARD_THRESHOLD:
+                        if exposure_pct < MAX_EXPOSURE_PCT:
+                            buy_notional(api_key, state, "ETH-USD", DCA_ETH_PER_TICK)
+                            time.sleep(1)
+                            equity2 = fetch_account(api_key)
+                            if equity2:
+                                positions2 = fetch_positions(api_key)
+                                total_mv2 = sum(p["market_value"] for p in positions2)
+                                exposure_pct = total_mv2 / equity2
+                    else:
+                        log(f"Crash guard: ETH score {eth_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping ETH this tick")
 
             # Exit logic (while in position)
             if total_mv > DUST_THRESHOLD:
@@ -620,6 +623,7 @@ def run_bot() -> None:
                     state["phase"] = "locked"
                     state["locked"] = profit
                     state["peak"] = equity
+                    state["dca_started"] = False
                     save_state(state)
                 # Trailing lock: peak profit >= $350 and equity fell $150 from peak
                 elif state["peak"] - EQUITY >= TRAILING_PEAK_TRIGGER and state["peak"] - equity >= TRAILING_DRAWDOWN:
@@ -633,6 +637,7 @@ def run_bot() -> None:
                         state["cooldown_until"] = time.time() + COOLDOWN_TRAILING
                         log(f"Trailing stop, cooldown {COOLDOWN_TRAILING//60} min")
                     state["peak"] = equity
+                    state["dca_started"] = False
                     save_state(state)
                 # Hard stop: equity <= entry_equity - $400
                 elif equity <= state["entry_equity"] - HARD_STOP_LOSS:
@@ -641,6 +646,7 @@ def run_bot() -> None:
                     state["attempts"] += 1
                     state["cooldown_until"] = time.time() + COOLDOWN_STOP
                     state["peak"] = equity
+                    state["dca_started"] = False
                     save_state(state)
 
         elif state["phase"] == "locked":
@@ -657,6 +663,7 @@ def run_bot() -> None:
                 state["cooldown_until"] = 0
                 state["entry_equity"] = equity
                 state["peak"] = equity
+                state["dca_started"] = False
                 save_state(state)
             else:
                 log(f"Locked phase: target=${lock_target:.2f}, locked=${state['locked']:.2f}, "

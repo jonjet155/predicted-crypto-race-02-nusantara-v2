@@ -28,8 +28,9 @@ We run a few large, high-conviction long trades in BTC/ETH, then flatten and sto
 
 ## Sizing & Execution
 
-- **Exposure limit**: 50% of equity while searching for entries
-- **Target exposure on entry**: 95% of equity, split by normalized weights
+- **Target exposure**: 95% of equity (DCA accumulation)
+- **DCA per tick**: BTC $3,000 + ETH $2,000 market orders
+- **Crash guard**: skip coin if its score < -0.15 that tick
 - **Order sizes**: BTC max $10k, ETH max $7k, skip remainders under $400
 - **Order spacing**: 4s between entry orders, 3s between flatten chunks, 8s after flatten
 - **Flatten**: sell in 6 qty chunks; on reject, split chunk in half and retry
@@ -48,8 +49,7 @@ Fallback score from Ticker:
 score = (last / open - 1) / 0.02
 ```
 
-- **Entry weights**: BTC 0.55 (if score > 0.0), ETH 0.35 (if score > 0.0)
-- If neither clears threshold → stay in cash
+- **Crash guard**: skip BTC if score < -0.15, skip ETH if score < -0.15
 - Scores logged every entry check
 
 ## Field Target & Lock Logic
@@ -135,7 +135,7 @@ CT_API_KEY="..." RACE_COMMIT8="abcdef12" python3 python/bot.py
 
 ### State Persistence
 
-State is saved to `BOT_STATE` after every change (seq, phase, attempts, peak, locked, cooldown, reentries, entry_equity, coin, tagged_orders_placed). Survives restarts.
+State is saved to `BOT_STATE` after every change (seq, phase, attempts, peak, locked, cooldown, reentries, entry_equity, coin, tagged_orders_placed, dca_started). Survives restarts.
 
 ## Note on Recommit
 
