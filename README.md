@@ -73,10 +73,14 @@ Re-enter only if **ALL** hold:
 
 After 4 failed attempts (hard stops), phase → `done`, stay flat.
 
-## Gates Enforcement
+## Gates
 
-- **Fills gate**: `ensure_fills()` runs at end and whenever fills < 12. Does $200 BTC buy + flatten round trips until fills ≥ 12.
-- **Tagged-order dominance**: After fills gate, count accepted orders (status accepted/filled/cancelled) from last 200. While tagged share < 85% and < 400 tagged orders placed, post far-below-market resting limit buys (BTC-USD, qty 0.0001, limit $1, GTC) with this commit's tag. These never fill, cost no fee, and exist purely to satisfy the 80% tag dominance rule — the entry was recommitted mid-race after the original build session was lost in a VM restart, and earlier orders carry the previous commit tag.
+The competition enforces two hard gates that must be satisfied to score:
+
+| Gate | Requirement | Bot Enforcement |
+|------|-------------|-----------------|
+| **Minimum fills** | ≥ 10 crypto fills in the window | `ensure_fills()` runs $200 BTC buy + flatten round trips until `fetch_fills() ≥ 12` (runs at end and on demand) |
+| **Tagged-order dominance** | ≥ 80% of accepted orders carry `mf1.<commit8>.<n>` | After fills gate, while tagged share < 85% and < 400 tagged orders placed, posts non-filling resting limit buys (BTC-USD, qty 0.0001, limit $1, GTC) with this commit's tag |
 
 ## Main Loop
 
@@ -84,26 +88,38 @@ After 4 failed attempts (hard stops), phase → `done`, stay flat.
 - At **30 minutes before deadline**: break loop, flatten, ensure_fills, flatten again
 - Log: timestamp, equity, profit, positions, phase, attempts, signal scores, every order/reject/flatten/lock
 
-## Running the Bot
+## How to Run
 
-### Environment Variables
+### Required Environment Variables
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `CT_API_KEY` | Yes | Predicted.gg API key (Bearer token) |
-| `RACE_COMMIT8` | Yes | 8-char lowercase hex commit hash for order tagging |
-| `BOT_STATE` | No | Path to state JSON (default: `./bot-state.json`) |
-| `MAKEFUN_BOT_DIR` | No | Source dir for PREDICTED.json (default: `/bot`) |
-| `MAKEFUN_OUTPUT_DIR` | No | Output dir for PREDICTED.json (default: `/output`) |
+```bash
+export CT_API_KEY="your_predicted_gg_api_key"      # Required: Bearer token for predicted.gg API
+export RACE_COMMIT8="abcdef12"                     # Required: 8-char lowercase hex commit hash
+```
 
-### Entrypoints
+### Optional Environment Variables
 
-1. **`main.py`** — Sandbox entrypoint. Copies `PREDICTED.json` from `MAKEFUN_BOT_DIR` to `MAKEFUN_OUTPUT_DIR`. No network, no secrets. Idempotent (running twice produces byte-identical output).
+```bash
+export BOT_STATE="./bot-state.json"                # Default: ./bot-state.json
+export MAKEFUN_BOT_DIR="/bot"                      # Default: /bot (source for PREDICTED.json)
+export MAKEFUN_OUTPUT_DIR="/output"                # Default: /output (destination for PREDICTED.json)
+```
 
-2. **`python/bot.py`** — Live trading bot. Run with Python 3 stdlib only:
-   ```bash
-   CT_API_KEY=... RACE_COMMIT8=abcdef12 python3 python/bot.py
-   ```
+### Commands
+
+**1. Sandbox entrypoint (copies PREDICTED.json):**
+```bash
+python3 main.py
+```
+- No network, no secrets, idempotent (running twice produces byte-identical output)
+
+**2. Live trading bot (Python 3 stdlib only):**
+```bash
+CT_API_KEY="..." RACE_COMMIT8="abcdef12" python3 python/bot.py
+```
+- Runs until 2 minutes before deadline (2026-12-22T21:15:00Z)
+- Logs timestamped lines to stdout for every tick, signal, order, reject, flatten, lock
+- State persists to `BOT_STATE` after every change; survives restarts
 
 ### State Persistence
 

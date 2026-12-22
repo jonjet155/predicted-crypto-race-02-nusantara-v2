@@ -2,6 +2,8 @@
 """
 Nusantara Gamma Momentum - Live trading bot for predicted-crypto-race-02.
 Optimal stopping strategy against the live field with BTC/ETH momentum signals.
+Dust filter: positions with market_value < $5 are ignored everywhere (cannot be sold, must not block logic).
+Peak reset: after any flatten, peak equity is reset to current equity.
 """
 import json
 import math
@@ -10,7 +12,7 @@ import sys
 import time
 import urllib.request
 import urllib.error
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional, Tuple
 
 # ============================================================================
@@ -485,7 +487,7 @@ def run_bot() -> None:
 
     while True:
         now = datetime.now(timezone.utc)
-        if now >= DEADLINE - datetime.timedelta(seconds=FLATTEN_BEFORE_DEADLINE):
+        if now >= DEADLINE - timedelta(seconds=FLATTEN_BEFORE_DEADLINE):
             log("Approaching deadline, flattening and ensuring fills")
             break
 
@@ -624,5 +626,4 @@ def run_bot() -> None:
 
 
 if __name__ == "__main__":
-    import datetime
     run_bot()
