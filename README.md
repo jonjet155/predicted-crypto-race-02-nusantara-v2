@@ -1,8 +1,8 @@
 # Nusantara Gamma Momentum
 
 [![make.fun competition](https://make.fun/badge/predicted-crypto-race-02.svg)](https://make.fun/c/predicted-crypto-race-02)
-[![rank](https://make.fun/badge/predicted-crypto-race-02/jonjet155/nusantara-gamma-momentum/rank.svg)](https://make.fun/c/predicted-crypto-race-02)
-[![reward](https://make.fun/badge/predicted-crypto-race-02/jonjet155/nusantara-gamma-momentum/reward.svg)](https://make.fun/c/predicted-crypto-race-02)
+[![rank](https://make.fun/badge/predicted-crypto-race-02/jonjet155/predicted-crypto-race-02-nusantara-v2/rank.svg)](https://make.fun/c/predicted-crypto-race-02)
+[![reward](https://make.fun/badge/predicted-crypto-race-02/jonjet155/predicted-crypto-race-02-nusantara-v2/reward.svg)](https://make.fun/c/predicted-crypto-race-02)
 
 ## Strategy Overview
 
