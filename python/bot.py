@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Nusantara Gamma Momentum - Live trading bot for predicted-crypto-race-02.
-Optimal stopping strategy against the live field with BTC/ETH momentum signals.
+Concentrated jumpy-coin mode: ALGO-USD and ZEC-USD DCA accumulation.
 Dust filter: positions with market_value < $5 are ignored everywhere (cannot be sold, must not block logic).
 Peak reset: after any flatten, peak equity is reset to current equity.
 """
@@ -27,34 +27,32 @@ LEADERBOARD_URL = "https://make.fun/api/competitions/predicted-crypto-race-02/le
 DEADLINE = datetime(2026, 12, 22, 21, 15, 0, tzinfo=timezone.utc)
 FLATTEN_BEFORE_DEADLINE = 30 * 60  # 30 minutes
 TICK_INTERVAL = 25  # seconds
-COOLDOWN_TRAILING = 15 * 60  # 15 minutes
-COOLDOWN_STOP = 10 * 60  # 10 minutes
 MIN_REENTRY_TIME = 90 * 60  # 90 minutes
 
 EQUITY = 100000.0
-MAX_EXPOSURE_PCT = 0.95  # DCA target: 95% of equity
+TARGET_EXPOSURE_PCT = 0.95  # 95% total target
 DUST_THRESHOLD = 5.0
 
-# Per-order caps (venue limits: 25% equity & 10% volume)
-BTC_ORDER_CAP = 10000.0
-ETH_ORDER_CAP = 7000.0
-MIN_ORDER_SIZE = 400.0
+# Target coins and allocation weights (sum = 95%)
+TARGET_COINS = {
+    "ALGO": {"weight": 0.60, "per_tick": 1000.0, "order_cap": 514.0, "pair": "ALGOUSD"},
+    "ZEC":  {"weight": 0.35, "per_tick": 3000.0, "order_cap": 4453.0, "pair": "ZECUSD"},
+}
 
-# DCA entry sizes per tick
-DCA_BTC_PER_TICK = 3000.0
-DCA_ETH_PER_TICK = 2000.0
+# Per-order caps (venue limits: 25% equity & 10% volume)
+MIN_ORDER_SIZE = 40.0  # minimum after halvings
+
+# Volume cap retry: up to 6 halvings
+MAX_HALVINGS = 6
+
 # Crash guard: skip coin if score below this
 CRASH_GUARD_THRESHOLD = -0.15
 
-# Lock / trailing / stop
+# Lock target
 LOCK_FLOOR = 650.0
 LOCK_MULTIPLIER = 1.25
-TRAILING_PEAK_TRIGGER = 350.0
-TRAILING_DRAWDOWN = 150.0
-TRAILING_LOCK_PROFIT = 120.0
-HARD_STOP_LOSS = 400.0
 
-# Reentry
+# Reentry (kept but rarely used since no hard stop/trailing)
 REENTRY_TARGET_MULT = 1.35
 MAX_REENTRIES = 2
 MAX_ATTEMPTS = 12
@@ -68,22 +66,16 @@ MIN_TAGGED_SHARE = 0.85
 MAX_TAGGED_ORDERS = 400
 TAGGED_LOG_INTERVAL = 25
 
-# Symbol mapping
-KRAKEN_PAIRS = {
-    "BTC": "XBTUSD",
-    "ETH": "ETHUSD",
-    "SOL": "SOLUSD",
-    "XRP": "XRPUSD",
-    "LTC": "LTCUSD",
-    "DOGE": "DOGEUSD",
-}
+# Symbol mapping for target coins
 SYMBOLS = {
-    "BTC": "BTC-USD",
-    "ETH": "ETH-USD",
-    "SOL": "SOL-USD",
-    "XRP": "XRP-USD",
-    "LTC": "LTC-USD",
-    "DOGE": "DOGE-USD",
+    "ALGO": "ALGO-USD",
+    "ZEC":  "ZEC-USD",
+}
+
+# Kraken pairs for signal
+KRAKEN_PAIRS = {
+    "ALGO": "ALGOUSD",
+    "ZEC":  "ZECUSD",
 }
 
 USER_AGENT = "Mozilla/5.0 (compatible; NusantaraGammaMomentum/1.0)"
@@ -411,26 +403,36 @@ def fmt_qty(v: float) -> str:
     return f"{v:.8f}".rstrip('0').rstrip('.')
 
 
-def buy_notional(api_key: str, state: Dict[str, Any], symbol: str, notional: float) -> bool:
+def buy_notional_cap_aware(api_key: str, state: Dict[str, Any], symbol: str, 
+                           notional: float, order_cap: float) -> bool:
+    """
+    Buy with volume-cap awareness: on reject, halve notional and retry up to 6 times.
+    Minimum order size after halvings: MIN_ORDER_SIZE ($40).
+    """
+    # Cap at order_cap
+    if notional > order_cap:
+        notional = order_cap
     if notional < MIN_ORDER_SIZE:
+        log(f"Order {symbol} ${notional:.2f} below minimum ${MIN_ORDER_SIZE}, skipping")
         return False
-    cid = next_seq(state)
-    cap = BTC_ORDER_CAP if "BTC" in symbol else ETH_ORDER_CAP
-    if notional > cap:
-        notional = cap
-    log(f"BUY {symbol} notional=${notional:.2f} cid={cid}")
-    resp = place_order(api_key, cid, symbol, "buy", notional=fmt_notional(notional))
-    if resp and resp.get("status") in ("accepted", "filled", "pending"):
-        return True
-    # Retry once at half size
-    half = notional / 2
-    if half >= MIN_ORDER_SIZE:
-        log(f"Retry BUY {symbol} half-size=${half:.2f}")
-        cid2 = next_seq(state)
-        resp2 = place_order(api_key, cid2, symbol, "buy", notional=fmt_notional(half))
-        if resp2 and resp2.get("status") in ("accepted", "filled", "pending"):
+    
+    for halving in range(MAX_HALVINGS + 1):
+        cid = next_seq(state)
+        log(f"BUY {symbol} notional=${notional:.2f} cid={cid} (halving {halving}/{MAX_HALVINGS})")
+        resp = place_order(api_key, cid, symbol, "buy", notional=fmt_notional(notional))
+        if resp and resp.get("status") in ("accepted", "filled", "pending"):
             return True
-    log(f"BUY {symbol} failed after retry")
+        # Check if it's a volume cap error (typically 400/422 with volume message)
+        # For simplicity, halve on any rejection
+        if halving < MAX_HALVINGS:
+            notional = notional / 2
+            if notional < MIN_ORDER_SIZE:
+                log(f"Order {symbol} halved below ${MIN_ORDER_SIZE}, stopping")
+                break
+            log(f"Retry BUY {symbol} halved to ${notional:.2f}")
+            time.sleep(1)
+        else:
+            log(f"BUY {symbol} failed after {MAX_HALVINGS} halvings")
     return False
 
 
@@ -476,6 +478,15 @@ def flatten_positions(api_key: str, state: Dict[str, Any], positions: List[Dict[
         save_state(state)
 
 
+def flatten_non_target(api_key: str, state: Dict[str, Any], positions: List[Dict[str, Any]]) -> None:
+    """Flatten positions in coins not in our target list (ALGO, ZEC)."""
+    target_symbols = set(SYMBOLS.values())
+    non_target = [p for p in positions if p["symbol"] not in target_symbols]
+    if non_target:
+        log(f"Flattening non-target positions: {[p['symbol'] for p in non_target]}")
+        flatten_positions(api_key, state, non_target)
+
+
 # ============================================================================
 # Ensure Fills & Tagged Dominance
 # ============================================================================
@@ -484,7 +495,7 @@ def ensure_fills(api_key: str, state: Dict[str, Any]) -> None:
     fills = fetch_fills(api_key)
     log(f"Ensure fills: current={fills}, target>={MIN_FILLS}")
     while fills < MIN_FILLS:
-        # BTC buy + flatten round trip
+        # BTC buy + flatten round trip (using BTC for fills as before)
         cid = next_seq(state)
         log(f"Fill round-trip BUY BTC-USD ${FILL_ROUND_TRIP_SIZE:.2f} cid={cid}")
         resp = place_order(api_key, cid, "BTC-USD", "buy", notional=fmt_notional(FILL_ROUND_TRIP_SIZE))
@@ -568,52 +579,61 @@ def run_bot() -> None:
 
         # Phase logic
         if state["phase"] == "trade":
-            # Check cooldown
-            if time.time() < state["cooldown_until"]:
-                log(f"In cooldown, {state['cooldown_until'] - time.time():.0f}s remaining")
-            else:
-                # DCA Entry logic: accumulate BTC 3000 + ETH 2000 per tick until 95% exposure
-                if exposure_pct < MAX_EXPOSURE_PCT and state["attempts"] < MAX_ATTEMPTS:
-                    scores = fetch_all_scores()
-                    btc_score = scores.get("BTC", 0)
-                    eth_score = scores.get("ETH", 0)
+            # First, flatten any non-target positions (BTC, ETH, etc.)
+            flatten_non_target(api_key, state, positions)
+            # Re-fetch after flatten
+            positions = fetch_positions(api_key)
+            total_mv = sum(p["market_value"] for p in positions)
+            exposure_pct = total_mv / equity if equity > 0 else 0
 
-                    # Record entry_equity and peak when DCA starts from near-flat
-                    if not state["dca_started"] and total_mv < equity * 0.05:
-                        state["entry_equity"] = equity
-                        state["peak"] = equity
-                        state["dca_started"] = True
-                        save_state(state)
-                        log(f"DCA started: entry_equity=${equity:.2f}")
+            # DCA Entry logic: accumulate ALGO 60% + ZEC 35% = 95% target
+            if exposure_pct < TARGET_EXPOSURE_PCT and state["attempts"] < MAX_ATTEMPTS:
+                scores = fetch_all_scores()
+                algo_score = scores.get("ALGO", 0)
+                zec_score = scores.get("ZEC", 0)
 
-                    # BTC: buy 3000 unless crash guard
-                    if btc_score >= CRASH_GUARD_THRESHOLD:
-                        if exposure_pct < MAX_EXPOSURE_PCT:
-                            buy_notional(api_key, state, "BTC-USD", DCA_BTC_PER_TICK)
-                            # Re-check exposure after order
-                            time.sleep(1)
-                            equity2 = fetch_account(api_key)
-                            if equity2:
-                                positions2 = fetch_positions(api_key)
-                                total_mv2 = sum(p["market_value"] for p in positions2)
-                                exposure_pct = total_mv2 / equity2
-                    else:
-                        log(f"Crash guard: BTC score {btc_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping BTC this tick")
+                # Record entry_equity and peak when DCA starts from near-flat
+                if not state["dca_started"] and total_mv < equity * 0.05:
+                    state["entry_equity"] = equity
+                    state["peak"] = equity
+                    state["dca_started"] = True
+                    save_state(state)
+                    log(f"DCA started: entry_equity=${equity:.2f}")
 
-                    # ETH: buy 2000 unless crash guard
-                    if eth_score >= CRASH_GUARD_THRESHOLD:
-                        if exposure_pct < MAX_EXPOSURE_PCT:
-                            buy_notional(api_key, state, "ETH-USD", DCA_ETH_PER_TICK)
-                            time.sleep(1)
-                            equity2 = fetch_account(api_key)
-                            if equity2:
-                                positions2 = fetch_positions(api_key)
-                                total_mv2 = sum(p["market_value"] for p in positions2)
-                                exposure_pct = total_mv2 / equity2
-                    else:
-                        log(f"Crash guard: ETH score {eth_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping ETH this tick")
+                # ALGO: target 60% of equity, per tick 1000 USD
+                algo_target_mv = equity * TARGET_COINS["ALGO"]["weight"]
+                algo_current_mv = sum(p["market_value"] for p in positions if p["symbol"] == "ALGO-USD")
+                if algo_current_mv < algo_target_mv and algo_score >= CRASH_GUARD_THRESHOLD:
+                    buy_notional_cap_aware(api_key, state, "ALGO-USD", 
+                                          TARGET_COINS["ALGO"]["per_tick"],
+                                          TARGET_COINS["ALGO"]["order_cap"])
+                    time.sleep(1)
+                    equity2 = fetch_account(api_key)
+                    if equity2:
+                        positions2 = fetch_positions(api_key)
+                        total_mv2 = sum(p["market_value"] for p in positions2)
+                        exposure_pct = total_mv2 / equity2
+                elif algo_score < CRASH_GUARD_THRESHOLD:
+                    log(f"Crash guard: ALGO score {algo_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping ALGO this tick")
 
-            # Exit logic (while in position)
+                # ZEC: target 35% of equity, per tick 3000 USD
+                zec_target_mv = equity * TARGET_COINS["ZEC"]["weight"]
+                zec_current_mv = sum(p["market_value"] for p in positions if p["symbol"] == "ZEC-USD")
+                if zec_current_mv < zec_target_mv and zec_score >= CRASH_GUARD_THRESHOLD:
+                    buy_notional_cap_aware(api_key, state, "ZEC-USD",
+                                          TARGET_COINS["ZEC"]["per_tick"],
+                                          TARGET_COINS["ZEC"]["order_cap"])
+                    time.sleep(1)
+                    equity2 = fetch_account(api_key)
+                    if equity2:
+                        positions2 = fetch_positions(api_key)
+                        total_mv2 = sum(p["market_value"] for p in positions2)
+                        exposure_pct = total_mv2 / equity2
+                elif zec_score < CRASH_GUARD_THRESHOLD:
+                    log(f"Crash guard: ZEC score {zec_score:.4f} < {CRASH_GUARD_THRESHOLD}, skipping ZEC this tick")
+
+            # Exit logic: ONLY lock target or deadline flatten
+            # Hard stop and trailing lock REMOVED (thresholds effectively unreachable)
             if total_mv > DUST_THRESHOLD:
                 lock_target = fetch_field_target()
                 # Profit >= lock target -> flatten, lock
@@ -625,34 +645,12 @@ def run_bot() -> None:
                     state["peak"] = equity
                     state["dca_started"] = False
                     save_state(state)
-                # Trailing lock: peak profit >= $350 and equity fell $150 from peak
-                elif state["peak"] - EQUITY >= TRAILING_PEAK_TRIGGER and state["peak"] - equity >= TRAILING_DRAWDOWN:
-                    log(f"Trailing trigger: peak profit ${state['peak'] - EQUITY:.2f}, drawdown ${state['peak'] - equity:.2f}")
-                    flatten_positions(api_key, state, positions)
-                    if profit >= TRAILING_LOCK_PROFIT:
-                        state["phase"] = "locked"
-                        state["locked"] = profit
-                        log(f"Trailing lock at profit ${profit:.2f}")
-                    else:
-                        state["cooldown_until"] = time.time() + COOLDOWN_TRAILING
-                        log(f"Trailing stop, cooldown {COOLDOWN_TRAILING//60} min")
-                    state["peak"] = equity
-                    state["dca_started"] = False
-                    save_state(state)
-                # Hard stop: equity <= entry_equity - $400
-                elif equity <= state["entry_equity"] - HARD_STOP_LOSS:
-                    log(f"Hard stop: equity ${equity:.2f} <= entry ${state['entry_equity']:.2f} - ${HARD_STOP_LOSS}")
-                    flatten_positions(api_key, state, positions)
-                    state["attempts"] += 1
-                    state["cooldown_until"] = time.time() + COOLDOWN_STOP
-                    state["peak"] = equity
-                    state["dca_started"] = False
-                    save_state(state)
+                # NO hard stop, NO trailing lock
 
         elif state["phase"] == "locked":
             lock_target = fetch_field_target()
             time_remaining = (DEADLINE - now).total_seconds()
-            # Re-entry condition
+            # Re-entry condition (kept for completeness)
             if (lock_target > REENTRY_TARGET_MULT * state["locked"] and
                 time_remaining > MIN_REENTRY_TIME and
                 state["reentries"] < MAX_REENTRIES):

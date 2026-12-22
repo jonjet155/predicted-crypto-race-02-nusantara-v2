@@ -8,17 +8,17 @@
 
 This bot competes in the **predicted-crypto-race-02** on predicted.gg — a live crypto paper-trading race with a single daily split (deadline 2026-12-22 21:15 UTC). The scoring metric is annualized MPPM (gamma=10) over daily splits; with only one split remaining, the score rises strictly with final equity.
 
-**Core idea: optimal stopping against the live field.**  
-We run a few large, high-conviction long trades in BTC/ETH, then flatten and stop once profit clearly beats the field. The bot treats the race as a sequential decision problem: enter when momentum signals are strong, exit when the profit target (derived from the current leaderboard) is reached or when risk limits are hit.
+**Core idea: optimal stopping against the live field with concentrated jumpy-coin DCA.**  
+We run a concentrated DCA accumulation in ALGO-USD and ZEC-USD — two high-volatility, jumpy coins with favorable volume caps — then flatten and stop once profit clearly beats the field. The bot treats the race as a sequential decision problem: accumulate steadily, exit when the profit target (derived from the current leaderboard) is reached or at the deadline.
 
-**Tournament context (current):** profit ~ -$819, paid places need profit above roughly +$25, beating #1 needs about +$497 total. Downside below paid places is irrelevant; the bot must maximize the chance of a large recovery before the deadline. Parameters are tuned for aggressive recovery.
+**Tournament context (current):** profit ~ -$819, paid places need profit above roughly +$25, beating #1 needs about +$497 total. Downside below paid places is irrelevant; the bot must maximize the chance of a large recovery before the deadline.
 
 ## Venue Constraints (Verified Live)
 
 - **Account equity**: $100,000
 - **Per-order caps**: 25% of equity AND 10% of last-minute traded volume
-  - BTC: ~$12k/order → we cap at **$10,000**
-  - ETH: ~$8.7k/order → we cap at **$7,000**
+  - ALGO-USD: ~$514/order (volatility ~1.14%/15m, 4h +1.04%)
+  - ZEC-USD: ~$4,453/order (volatility ~0.53%/15m)
 - **Crypto spot is cash-only long** (no shorts)
 - **Taker fee**: 0.1% per fill
 - **Hard gates** (must pass to score):
@@ -28,16 +28,17 @@ We run a few large, high-conviction long trades in BTC/ETH, then flatten and sto
 
 ## Sizing & Execution
 
-- **Target exposure**: 95% of equity (DCA accumulation)
-- **DCA per tick**: BTC $3,000 + ETH $2,000 market orders
+- **Target exposure**: 95% of equity (ALGO 60% + ZEC 35%)
+- **DCA per tick**: ALGO $1,000 + ZEC $3,000 market orders
+- **Volume-cap aware**: on reject, halve notional and retry up to 6 times (min $40)
 - **Crash guard**: skip coin if its score < -0.15 that tick
-- **Order sizes**: BTC max $10k, ETH max $7k, skip remainders under $400
-- **Order spacing**: 4s between entry orders, 3s between flatten chunks, 8s after flatten
+- **Order spacing**: ~1s between orders, 3s between flatten chunks, 8s after flatten
 - **Flatten**: sell in 6 qty chunks; on reject, split chunk in half and retry
+- **Non-target cleanup**: on startup and each tick, flatten any BTC/ETH/etc. positions first
 
 ## Signal (Kraken 15m OHLC with Ticker Fallback)
 
-For each coin (BTC, ETH, SOL, XRP, LTC, DOGE), fetch OHLC with `since` covering last 2 days (small payload). Retry each pair up to 5 times with 2s sleep. If OHLC still fails, fall back to Kraken Ticker for that pair and score from last price vs today's open. Never emit an all-zero score set when any fallback price exists.
+For each target coin (ALGO, ZEC), fetch OHLC with `since` covering last 2 days (small payload). Retry each pair up to 5 times with 2s sleep. If OHLC still fails, fall back to Kraken Ticker for that pair and score from last price vs today's open. Never emit an all-zero score set when any fallback price exists.
 
 Score from OHLC closes:
 ```
@@ -49,7 +50,7 @@ Fallback score from Ticker:
 score = (last / open - 1) / 0.02
 ```
 
-- **Crash guard**: skip BTC if score < -0.15, skip ETH if score < -0.15
+- **Crash guard**: skip ALGO if score < -0.15, skip ZEC if score < -0.15
 - Scores logged every entry check
 
 ## Field Target & Lock Logic
@@ -69,10 +70,9 @@ On fetch failure, keep last target (floor $650; field #1 MPPM ~1.81 → need ~$4
 | Condition | Action |
 |-----------|--------|
 | Profit ≥ lock_target | Flatten → phase=`locked`, record locked profit |
-| Peak profit ≥ $350 **AND** equity fell $150 from peak | Flatten → if profit ≥ $120: lock; else: cooldown 15 min |
-| Equity ≤ entry_equity - $400 | Flatten → attempts++, cooldown 10 min |
+| **30 min before deadline** | Flatten, ensure_fills, flatten again |
 
-After any flatten, peak resets to current equity.
+**Removed:** hard stop (-$400) and trailing lock ($350 peak / $150 drawdown) — thresholds set effectively unreachable. The only exits are the lock target or the deadline flatten.
 
 ### Re-entry Rules (from `locked` phase)
 
