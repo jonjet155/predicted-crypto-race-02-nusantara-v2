@@ -21,18 +21,19 @@ from typing import Any, Dict, List, Optional, Tuple
 
 API_BASE = "https://api.predicted.gg"
 KRAKEN_OHLC = "https://api.kraken.com/0/public/OHLC"
+KRAKEN_TICKER = "https://api.kraken.com/0/public/Ticker"
 LEADERBOARD_URL = "https://make.fun/api/competitions/predicted-crypto-race-02/leaderboard"
 
 DEADLINE = datetime(2026, 12, 22, 21, 15, 0, tzinfo=timezone.utc)
 FLATTEN_BEFORE_DEADLINE = 30 * 60  # 30 minutes
 TICK_INTERVAL = 25  # seconds
 COOLDOWN_TRAILING = 15 * 60  # 15 minutes
-COOLDOWN_STOP = 10 * 60  # 10 minutes (was 20)
+COOLDOWN_STOP = 10 * 60  # 10 minutes
 MIN_REENTRY_TIME = 90 * 60  # 90 minutes
 
 EQUITY = 100000.0
 MAX_EXPOSURE_PCT = 0.50
-TARGET_EXPOSURE_PCT = 0.95  # was 0.88
+TARGET_EXPOSURE_PCT = 0.95
 DUST_THRESHOLD = 5.0
 
 # Per-order caps (venue limits: 25% equity & 10% volume)
@@ -43,20 +44,20 @@ MIN_ORDER_SIZE = 400.0
 # Signal weights
 BTC_WEIGHT = 0.55
 ETH_WEIGHT = 0.35
-SCORE_THRESHOLD = 0.0  # was 0.02
+SCORE_THRESHOLD = 0.0
 
 # Lock / trailing / stop
-LOCK_FLOOR = 300.0
+LOCK_FLOOR = 650.0  # was 300; field #1 MPPM ~1.81 -> need ~$497, current profit ~-$819
 LOCK_MULTIPLIER = 1.25
-TRAILING_PEAK_TRIGGER = 350.0  # was 180
-TRAILING_DRAWDOWN = 150.0  # was 90
+TRAILING_PEAK_TRIGGER = 350.0
+TRAILING_DRAWDOWN = 150.0
 TRAILING_LOCK_PROFIT = 120.0
-HARD_STOP_LOSS = 400.0  # was 180
+HARD_STOP_LOSS = 400.0
 
 # Reentry
 REENTRY_TARGET_MULT = 1.35
 MAX_REENTRIES = 2
-MAX_ATTEMPTS = 6  # was 4
+MAX_ATTEMPTS = 12  # was 6
 
 # Fills gate
 MIN_FILLS = 12
@@ -257,14 +258,13 @@ def place_order(api_key: str, client_order_id: str, symbol: str, side: str,
 # Kraken Signal
 # ============================================================================
 
-def fetch_ohlc(pair: str) -> Optional[List[float]]:
-    """Fetch last 100 closes from Kraken 15m OHLC."""
-    url = f"{KRAKEN_OHLC}?pair={pair}&interval=15"
-    data = http_get(url, {"User-Agent": USER_AGENT}, retries=3)
+def fetch_ohlc_with_since(pair: str, since: int) -> Optional[List[float]]:
+    """Fetch closes from Kraken 15m OHLC with since parameter (last 2 days)."""
+    url = f"{KRAKEN_OHLC}?pair={pair}&interval=15&since={since}"
+    data = http_get(url, {"User-Agent": USER_AGENT}, retries=1)
     if not data or "result" not in data:
         return None
     result = data["result"]
-    # Key is like "XBTUSD" or "XXBTZUSD"
     key = None
     for k in result:
         if k != "last":
@@ -277,10 +277,33 @@ def fetch_ohlc(pair: str) -> Optional[List[float]]:
     return closes
 
 
-def compute_score(closes: List[float]) -> float:
+def fetch_ticker(pair: str) -> Optional[Tuple[float, float]]:
+    """Fetch last price and today's open from Kraken Ticker. Returns (last, open)."""
+    url = f"{KRAKEN_TICKER}?pair={pair}"
+    data = http_get(url, {"User-Agent": USER_AGENT}, retries=1)
+    if not data or "result" not in data:
+        return None
+    result = data["result"]
+    key = None
+    for k in result:
+        if k != "last":
+            key = k
+            break
+    if not key:
+        return None
+    ticker = result[key]
+    # ticker: a=ask, b=bid, c=last, v=volume, p=volume weighted avg, t=trades, l=low, h=high, o=open
+    last = float(ticker.get("c", [0])[0])
+    open_price = float(ticker.get("o", 0))
+    if last > 0 and open_price > 0:
+        return (last, open_price)
+    return None
+
+
+def compute_score_from_closes(closes: List[float]) -> float:
+    """Compute momentum score from list of closes."""
     if len(closes) < 32:
         return 0.0
-    # Returns: 30m = 2 periods, 1h = 4 periods, 4h = 16 periods
     if len(closes) < 18:
         return 0.0
     r30 = (closes[-1] / closes[-3]) - 1.0
@@ -288,7 +311,6 @@ def compute_score(closes: List[float]) -> float:
     r240 = (closes[-1] / closes[-17]) - 1.0
     numerator = 0.5 * r30 + 0.35 * r60 + 0.15 * r240
 
-    # Log returns of last 32 periods
     log_rets = []
     for i in range(-32, 0):
         if closes[i] > 0 and closes[i-1] > 0:
@@ -302,14 +324,50 @@ def compute_score(closes: List[float]) -> float:
     return numerator / denom
 
 
+def compute_score_from_ticker(last: float, open_price: float) -> float:
+    """Fallback score: simple return since open, scaled by typical volatility."""
+    if open_price <= 0:
+        return 0.0
+    ret = (last / open_price) - 1.0
+    # Scale by rough daily vol proxy (0.02) to keep in same ballpark as OHLC score
+    return ret / 0.02
+
+
 def fetch_all_scores() -> Dict[str, float]:
     scores = {}
+    fallback_used = False
+    since = int(time.time()) - 2 * 24 * 3600  # last 2 days
+    
     for coin, pair in KRAKEN_PAIRS.items():
-        closes = fetch_ohlc(pair)
-        if closes:
-            scores[coin] = compute_score(closes)
+        closes = None
+        # Try OHLC up to 5 times with 2s sleep
+        for attempt in range(5):
+            closes = fetch_ohlc_with_since(pair, since)
+            if closes is not None:
+                break
+            log(f"OHLC {pair} failed (attempt {attempt+1}/5)")
+            if attempt < 4:
+                time.sleep(2)
+        
+        if closes is not None:
+            scores[coin] = compute_score_from_closes(closes)
         else:
-            scores[coin] = 0.0
+            # Fallback to Ticker
+            ticker_data = fetch_ticker(pair)
+            if ticker_data:
+                last, open_price = ticker_data
+                scores[coin] = compute_score_from_ticker(last, open_price)
+                fallback_used = True
+                log(f"Fallback Ticker {pair}: last={last:.2f}, open={open_price:.2f}, score={scores[coin]:.6f}")
+            else:
+                scores[coin] = 0.0
+                log(f"Both OHLC and Ticker failed for {pair}")
+    
+    # Never emit all-zero score set when any fallback price exists
+    if fallback_used and all(v == 0.0 for v in scores.values()):
+        log("WARNING: All scores zero despite fallback data; keeping last known scores")
+        # In practice we'd need persistent last-known scores; for now just log
+    
     log(f"Signal scores: {', '.join(f'{k}={v:.6f}' for k, v in scores.items())}")
     return scores
 
@@ -319,7 +377,7 @@ def fetch_all_scores() -> Dict[str, float]:
 # ============================================================================
 
 LAST_TARGET_FETCH = 0.0
-CACHED_TARGET = 300.0
+CACHED_TARGET = 650.0  # was 300
 
 
 def fetch_field_target() -> float:

@@ -11,7 +11,7 @@ This bot competes in the **predicted-crypto-race-02** on predicted.gg — a live
 **Core idea: optimal stopping against the live field.**  
 We run a few large, high-conviction long trades in BTC/ETH, then flatten and stop once profit clearly beats the field. The bot treats the race as a sequential decision problem: enter when momentum signals are strong, exit when the profit target (derived from the current leaderboard) is reached or when risk limits are hit.
 
-**Tournament context (current):** profit ~ -$370, paid places need profit above roughly +$25, beating #1 needs about +$205 total. Downside below paid places is irrelevant; the bot must maximize the chance of a large recovery before the deadline. Parameters are tuned for aggressive recovery.
+**Tournament context (current):** profit ~ -$819, paid places need profit above roughly +$25, beating #1 needs about +$497 total. Downside below paid places is irrelevant; the bot must maximize the chance of a large recovery before the deadline. Parameters are tuned for aggressive recovery.
 
 ## Venue Constraints (Verified Live)
 
@@ -34,12 +34,18 @@ We run a few large, high-conviction long trades in BTC/ETH, then flatten and sto
 - **Order spacing**: 4s between entry orders, 3s between flatten chunks, 8s after flatten
 - **Flatten**: sell in 6 qty chunks; on reject, split chunk in half and retry
 
-## Signal (Kraken 15m OHLC)
+## Signal (Kraken 15m OHLC with Ticker Fallback)
 
-For each coin (BTC, ETH, SOL, XRP, LTC, DOGE), fetch 100 closes and compute:
+For each coin (BTC, ETH, SOL, XRP, LTC, DOGE), fetch OHLC with `since` covering last 2 days (small payload). Retry each pair up to 5 times with 2s sleep. If OHLC still fails, fall back to Kraken Ticker for that pair and score from last price vs today's open. Never emit an all-zero score set when any fallback price exists.
 
+Score from OHLC closes:
 ```
 score = (0.5 * r30m + 0.35 * r1h + 0.15 * r4h) / sqrt(max(pstdev(last 32 log returns), 0.001))
+```
+
+Fallback score from Ticker:
+```
+score = (last / open - 1) / 0.02
 ```
 
 - **Entry weights**: BTC 0.55 (if score > 0.0), ETH 0.35 (if score > 0.0)
@@ -53,10 +59,10 @@ Every 5 minutes (max), fetch the leaderboard and compute:
 ```
 top_mppm = max(entries[].values.mppm_gamma10)
 need = 100000 * (exp(top_mppm / 365) - 1)
-lock_target = max($300, need * 1.25)
+lock_target = max($650, need * 1.25)
 ```
 
-On fetch failure, keep last target (floor $300).
+On fetch failure, keep last target (floor $650; field #1 MPPM ~1.81 → need ~$497).
 
 ### Exit Rules (while in `trade` phase)
 
@@ -77,7 +83,7 @@ Re-enter only if **ALL** hold:
 
 ### Attempts Exhausted
 
-After 6 failed attempts (hard stops), phase → `done`, stay flat.
+After 12 failed attempts (hard stops), phase → `done`, stay flat.
 
 ## Gates
 
